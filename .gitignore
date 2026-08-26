@@ -1,0 +1,13 @@
+node_modules/
+npm-debug.log
+.DS_Store
+.env
+.env.local
+tmp/
+*.mp4
+*.mp3
+*.m4a
+.vscode/
+.idea/
+dist/
+build/
