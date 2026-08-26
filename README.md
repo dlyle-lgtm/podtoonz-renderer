@@ -6,11 +6,15 @@ A Node.js/Express API for rendering podcast videos from audio and scene clips us
 
 - **POST /render** - Accepts story metadata, audio URL, and scene clips; returns rendered MP4 video
 - **GET /health** - Health check endpoint
+- **MCP Server** - Remote Model Context Protocol endpoint for Claude Cowork integration
+  - `render_podtoonz_video` tool - Render videos via Claude
+  - `check_renderer_health` tool - Check renderer status
 - Automatic scene processing: scaling to 1080x1920, frame rate normalization, duration trimming
 - Audio overlay: original podcast audio mixed as master track
 - Temporary file cleanup after each render
 - Production-ready error handling
 - Docker-ready with FFmpeg pre-installed
+- Bearer token authentication for MCP endpoints
 
 ## API Endpoints
 
@@ -55,6 +59,105 @@ Health check endpoint.
 ```json
 {
   "status": "ok"
+}
+```
+
+## MCP Server (Remote Model Context Protocol)
+
+The renderer exposes a remote MCP server compatible with Claude Cowork custom connectors.
+
+### MCP Endpoints
+
+#### GET /mcp/tools
+
+Lists available MCP tools.
+
+**Authentication:** Bearer token required
+```bash
+curl -H "Authorization: Bearer YOUR_API_KEY" \
+  https://your-railway-app.up.railway.app/mcp/tools
+```
+
+**Response:**
+```json
+{
+  "tools": [
+    {
+      "name": "render_podtoonz_video",
+      "description": "Render a podcast video from audio and scene clips",
+      "inputSchema": { ... }
+    },
+    {
+      "name": "check_renderer_health",
+      "description": "Check the health status of the renderer",
+      "inputSchema": { ... }
+    }
+  ]
+}
+```
+
+#### POST /mcp
+
+MCP JSON-RPC endpoint for tool execution.
+
+**Authentication:** Bearer token required in Authorization header
+
+**Request Body (JSON-RPC 2.0):**
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "tools/call",
+  "params": {
+    "name": "render_podtoonz_video",
+    "arguments": {
+      "story_id": "story-123",
+      "audio_url": "https://example.com/audio.mp3",
+      "scenes": [
+        {
+          "url": "https://example.com/scene1.mp4",
+          "duration": 5
+        }
+      ]
+    }
+  },
+  "id": 1
+}
+```
+
+**Response:**
+```json
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "type": "text",
+    "text": "{\"success\": true, \"story_id\": \"story-123\", \"message\": \"Video rendered successfully\", \"output_file\": \"/tmp/output_story-123.mp4\", \"size_bytes\": 5242880}"
+  },
+  "id": 1
+}
+```
+
+### MCP Tool: render_podtoonz_video
+
+Render a podcast video from audio and scene clips.
+
+**Parameters:**
+- `story_id` (string, required): Unique identifier for the story
+- `audio_url` (string, required): URL to the podcast audio file
+- `scenes` (array, required): Array of scene objects
+  - `url` (string): URL to the scene video clip
+  - `duration` (number): Duration in seconds for this scene
+
+### MCP Tool: check_renderer_health
+
+Check the health status of the renderer.
+
+**Parameters:** None
+
+**Response:**
+```json
+{
+  "status": "ok",
+  "timestamp": "2024-08-26T12:00:00.000Z"
 }
 ```
 
@@ -136,8 +239,55 @@ curl -X POST http://localhost:3000/render \
 
 ### Environment Variables
 
-No required environment variables. Optional:
+Optional:
 - `PORT` - Server port (default: 3000)
+- `MCP_API_KEY` - Bearer token for MCP endpoint authentication (default: "default-dev-key")
+
+**Important:** Set a strong `MCP_API_KEY` in production:
+```bash
+# In Railway dashboard, add this to environment variables
+MCP_API_KEY=your-secure-random-api-key-here
+```
+
+## Claude Cowork Integration
+
+Connect PodToonz Renderer as a remote MCP tool in Claude Cowork.
+
+### Setup Instructions
+
+1. **Deploy to Railway**
+   - Follow the Railway Deployment section above
+   - Note your Railway app URL: `https://your-app-name.up.railway.app`
+   - Set `MCP_API_KEY` environment variable in Railway dashboard
+
+2. **Connect in Claude**
+   - Open Claude Cowork or claude.ai/code
+   - Go to Settings → Custom Connectors (or Connectors)
+   - Select "Add Remote MCP Server"
+   - Enter the following:
+     - **Server Name:** PodToonz Renderer
+     - **Base URL:** `https://your-app-name.up.railway.app`
+     - **API Key:** Use the `MCP_API_KEY` you set in Railway
+     - **Type:** Remote MCP Server
+
+3. **Start Using**
+   - Claude now has access to:
+     - `render_podtoonz_video` - to render podcast videos
+     - `check_renderer_health` - to check renderer status
+   - Ask Claude: "Render a video from this audio and these scenes"
+
+### Example Claude Conversation
+
+```
+User: Can you render a video from this audio URL and these 3 scenes?
+
+Claude: I'll render that video for you using the PodToonz Renderer.
+[Uses render_podtoonz_video tool]
+[Returns: success=true, output_file=..., size_bytes=...]
+
+Your video has been rendered successfully! 
+It's 1080x1920 resolution with all 3 scenes concatenated and the audio overlaid.
+```
 
 ### Monitoring
 

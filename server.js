@@ -4,12 +4,14 @@ const ffmpeg = require('fluent-ffmpeg');
 const fs = require('fs');
 const path = require('path');
 const { promisify } = require('util');
+const { HttpMcpServer } = require('./mcp-server.js');
 
 const app = express();
 app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 const TEMP_DIR = path.join(__dirname, 'tmp');
+const MCP_API_KEY = process.env.MCP_API_KEY || 'default-dev-key';
 
 if (!fs.existsSync(TEMP_DIR)) {
   fs.mkdirSync(TEMP_DIR, { recursive: true });
@@ -22,13 +24,11 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
-app.post('/render', async (req, res) => {
-  const { story_id, audio_url, scenes } = req.body;
+async function performRender(renderParams) {
+  const { story_id, audio_url, scenes } = renderParams;
 
   if (!story_id || !audio_url || !Array.isArray(scenes) || scenes.length === 0) {
-    return res.status(400).json({
-      error: 'Missing required fields: story_id, audio_url, scenes array'
-    });
+    throw new Error('Missing required fields: story_id, audio_url, scenes array');
   }
 
   const tempFiles = [];
@@ -61,15 +61,13 @@ app.post('/render', async (req, res) => {
     await concatenateAndRender(processedScenes, audioFile, outputFile);
 
     const fileContent = fs.readFileSync(outputFile);
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Content-Disposition', `attachment; filename="podtoonz_${story_id}.mp4"`);
-    res.send(fileContent);
-  } catch (error) {
-    console.error('Render error:', error);
-    res.status(500).json({
-      error: 'Render failed',
-      message: error.message
-    });
+    const sizeBytes = fileContent.length;
+
+    return {
+      fileContent,
+      sizeBytes,
+      outputFile
+    };
   } finally {
     for (const file of tempFiles) {
       try {
@@ -85,6 +83,23 @@ app.post('/render', async (req, res) => {
         console.warn(`Failed to delete output file ${outputFile}:`, e.message);
       }
     }
+  }
+}
+
+app.post('/render', async (req, res) => {
+  const { story_id, audio_url, scenes } = req.body;
+
+  try {
+    const result = await performRender({ story_id, audio_url, scenes });
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Disposition', `attachment; filename="podtoonz_${story_id}.mp4"`);
+    res.send(result.fileContent);
+  } catch (error) {
+    console.error('Render error:', error);
+    res.status(500).json({
+      error: 'Render failed',
+      message: error.message
+    });
   }
 });
 
@@ -177,6 +192,36 @@ async function concatenateAndRender(scenePaths, audioPath, outputPath) {
   });
 }
 
+const mcpServer = new HttpMcpServer(performRender, MCP_API_KEY);
+
+const validateMcpAuth = (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!mcpServer.validateApiKey(authHeader)) {
+    return res.status(401).json({ error: 'Unauthorized: Invalid or missing API key' });
+  }
+  next();
+};
+
+app.get('/mcp/tools', validateMcpAuth, (req, res) => {
+  res.json({ tools: mcpServer.getToolDefinitions() });
+});
+
+app.post('/mcp', validateMcpAuth, async (req, res) => {
+  try {
+    const response = await mcpServer.handleJsonRpcRequest(req.body);
+    res.status(200).json(response);
+  } catch (error) {
+    console.error('MCP error:', error);
+    res.status(500).json({
+      jsonrpc: '2.0',
+      error: { code: -32603, message: error.message },
+      id: req.body.id
+    });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`PodToonz Renderer listening on port ${PORT}`);
+  console.log(`MCP endpoint: POST /mcp (requires Authorization: Bearer <MCP_API_KEY>)`);
+  console.log(`MCP tools: GET /mcp/tools (requires Authorization: Bearer <MCP_API_KEY>)`);
 });
