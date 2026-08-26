@@ -4,14 +4,13 @@ const ffmpeg = require('fluent-ffmpeg');
 const fs = require('fs');
 const path = require('path');
 const { promisify } = require('util');
-const { HttpMcpServer } = require('./mcp-server.js');
+const { PodToonzMcpServer } = require('./mcp-server.js');
 
 const app = express();
 app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 const TEMP_DIR = path.join(__dirname, 'tmp');
-const MCP_API_KEY = process.env.MCP_API_KEY || 'default-dev-key';
 
 if (!fs.existsSync(TEMP_DIR)) {
   fs.mkdirSync(TEMP_DIR, { recursive: true });
@@ -192,36 +191,26 @@ async function concatenateAndRender(scenePaths, audioPath, outputPath) {
   });
 }
 
-const mcpServer = new HttpMcpServer(performRender, MCP_API_KEY);
+const mcpServer = new PodToonzMcpServer(performRender);
+const mcpSdkServer = mcpServer.getServer();
 
-const validateMcpAuth = (req, res, next) => {
-  const authHeader = req.headers.authorization;
-  if (!mcpServer.validateApiKey(authHeader)) {
-    return res.status(401).json({ error: 'Unauthorized: Invalid or missing API key' });
-  }
-  next();
-};
-
-app.get('/mcp/tools', validateMcpAuth, (req, res) => {
-  res.json({ tools: mcpServer.getToolDefinitions() });
-});
-
-app.post('/mcp', validateMcpAuth, async (req, res) => {
+app.post('/mcp', async (req, res) => {
   try {
-    const response = await mcpServer.handleJsonRpcRequest(req.body);
+    const request = req.body;
+    const response = await mcpSdkServer.handleRequest(request);
     res.status(200).json(response);
   } catch (error) {
     console.error('MCP error:', error);
     res.status(500).json({
       jsonrpc: '2.0',
       error: { code: -32603, message: error.message },
-      id: req.body.id
+      id: req.body?.id
     });
   }
 });
 
 app.listen(PORT, () => {
   console.log(`PodToonz Renderer listening on port ${PORT}`);
-  console.log(`MCP endpoint: POST /mcp (requires Authorization: Bearer <MCP_API_KEY>)`);
-  console.log(`MCP tools: GET /mcp/tools (requires Authorization: Bearer <MCP_API_KEY>)`);
+  console.log(`MCP endpoint: POST https://podtoonz-renderer-production.up.railway.app/mcp`);
+  console.log(`REST API: GET /health, POST /render (no auth required)`);
 });

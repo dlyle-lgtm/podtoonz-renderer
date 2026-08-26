@@ -1,168 +1,147 @@
 const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
-const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
 const {
   CallToolRequestSchema,
   ListToolsRequestSchema,
-  TextContent,
-  Tool
+  InitializeRequestSchema,
+  TextContent
 } = require('@modelcontextprotocol/sdk/types.js');
 
-let renderFunction = null;
-
-function setRenderFunction(fn) {
-  renderFunction = fn;
-}
-
-class HttpMcpServer {
-  constructor(renderFn, apiKey) {
+class PodToonzMcpServer {
+  constructor(renderFn) {
     this.renderFn = renderFn;
-    this.apiKey = apiKey;
-    this.requestId = 0;
+    this.server = new Server({
+      name: 'podtoonz-renderer',
+      version: '0.1.0'
+    });
+
+    this.setupHandlers();
   }
 
-  validateApiKey(authHeader) {
-    if (!authHeader) return false;
-    const parts = authHeader.split(' ');
-    if (parts.length !== 2 || parts[0] !== 'Bearer') return false;
-    return parts[1] === this.apiKey;
-  }
+  setupHandlers() {
+    this.server.setRequestHandler(InitializeRequestSchema, async (request) => {
+      return {
+        protocolVersion: '2024-11-05',
+        capabilities: {
+          tools: {}
+        },
+        serverInfo: {
+          name: 'podtoonz-renderer',
+          version: '0.1.0'
+        }
+      };
+    });
 
-  getToolDefinitions() {
-    return [
-      {
-        name: 'render_podtoonz_video',
-        description: 'Render a podcast video from audio and scene clips',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            story_id: {
-              type: 'string',
-              description: 'Unique identifier for the story'
-            },
-            audio_url: {
-              type: 'string',
-              description: 'URL to the podcast audio file'
-            },
-            scenes: {
-              type: 'array',
-              description: 'Array of scene objects with url and duration',
-              items: {
-                type: 'object',
-                properties: {
-                  url: {
-                    type: 'string',
-                    description: 'URL to the scene video clip'
-                  },
-                  duration: {
-                    type: 'number',
-                    description: 'Duration in seconds for this scene'
-                  }
+    this.server.setRequestHandler(ListToolsRequestSchema, async (request) => {
+      return {
+        tools: [
+          {
+            name: 'render_podtoonz_video',
+            description: 'Render a podcast video from audio and scene clips',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                story_id: {
+                  type: 'string',
+                  description: 'Unique identifier for the story'
                 },
-                required: ['url', 'duration']
-              }
+                audio_url: {
+                  type: 'string',
+                  description: 'URL to the podcast audio file'
+                },
+                scenes: {
+                  type: 'array',
+                  description: 'Array of scene objects with url and duration',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      url: {
+                        type: 'string',
+                        description: 'URL to the scene video clip'
+                      },
+                      duration: {
+                        type: 'number',
+                        description: 'Duration in seconds for this scene'
+                      }
+                    },
+                    required: ['url', 'duration']
+                  }
+                }
+              },
+              required: ['story_id', 'audio_url', 'scenes']
             }
           },
-          required: ['story_id', 'audio_url', 'scenes']
-        }
-      },
-      {
-        name: 'check_renderer_health',
-        description: 'Check the health status of the renderer',
-        inputSchema: {
-          type: 'object',
-          properties: {}
-        }
-      }
-    ];
-  }
-
-  async handleToolCall(toolName, toolInput) {
-    if (toolName === 'check_renderer_health') {
-      return {
-        type: 'text',
-        text: JSON.stringify({ status: 'ok', timestamp: new Date().toISOString() })
+          {
+            name: 'check_renderer_health',
+            description: 'Check the health status of the renderer',
+            inputSchema: {
+              type: 'object',
+              properties: {}
+            }
+          }
+        ]
       };
-    }
+    });
 
-    if (toolName === 'render_podtoonz_video') {
-      try {
-        const result = await this.renderFn(toolInput);
+    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+      const { name, arguments: args } = request.params;
+
+      if (name === 'check_renderer_health') {
         return {
-          type: 'text',
-          text: JSON.stringify({
-            success: true,
-            story_id: toolInput.story_id,
-            message: 'Video rendered successfully',
-            output_file: result.outputFile,
-            size_bytes: result.sizeBytes
-          })
-        };
-      } catch (error) {
-        return {
-          type: 'text',
-          text: JSON.stringify({
-            success: false,
-            error: error.message,
-            story_id: toolInput.story_id
-          })
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                status: 'ok',
+                timestamp: new Date().toISOString()
+              }, null, 2)
+            }
+          ]
         };
       }
-    }
 
-    throw new Error(`Unknown tool: ${toolName}`);
+      if (name === 'render_podtoonz_video') {
+        try {
+          const result = await this.renderFn(args);
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  success: true,
+                  story_id: args.story_id,
+                  message: 'Video rendered successfully',
+                  output_file: result.outputFile,
+                  size_bytes: result.sizeBytes
+                }, null, 2)
+              }
+            ]
+          };
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  success: false,
+                  error: error.message,
+                  story_id: args.story_id
+                }, null, 2)
+              }
+            ],
+            isError: true
+          };
+        }
+      }
+
+      throw new Error(`Unknown tool: ${name}`);
+    });
   }
 
-  handleJsonRpcRequest(req) {
-    const { method, params, id, jsonrpc } = req;
-
-    if (jsonrpc !== '2.0') {
-      return {
-        jsonrpc: '2.0',
-        error: { code: -32700, message: 'Invalid JSON-RPC version' },
-        id
-      };
-    }
-
-    switch (method) {
-      case 'tools/list':
-        return {
-          jsonrpc: '2.0',
-          result: { tools: this.getToolDefinitions() },
-          id
-        };
-
-      case 'tools/call':
-        return this.handleToolCallRequest(params, id);
-
-      default:
-        return {
-          jsonrpc: '2.0',
-          error: { code: -32601, message: `Method not found: ${method}` },
-          id
-        };
-    }
-  }
-
-  async handleToolCallRequest(params, id) {
-    try {
-      const { name, arguments: args } = params;
-      const result = await this.handleToolCall(name, args);
-      return {
-        jsonrpc: '2.0',
-        result,
-        id
-      };
-    } catch (error) {
-      return {
-        jsonrpc: '2.0',
-        error: { code: -32603, message: error.message },
-        id
-      };
-    }
+  getServer() {
+    return this.server;
   }
 }
 
 module.exports = {
-  HttpMcpServer,
-  setRenderFunction
+  PodToonzMcpServer
 };
