@@ -14,7 +14,7 @@ A Node.js/Express API for rendering podcast videos from audio and scene clips us
 - Temporary file cleanup after each render
 - Production-ready error handling
 - Docker-ready with FFmpeg pre-installed
-- Bearer token authentication for MCP endpoints
+- Authless MCP server for Claude integration
 
 ## API Endpoints
 
@@ -238,30 +238,80 @@ Optional:
 
 ## Claude Cowork Integration
 
-Connect PodToonz Renderer as a remote MCP tool in Claude Cowork or claude.ai/code.
+Connect PodToonz Renderer as a remote MCP server in Claude, Claude Code, or Claude Cowork.
 
 ### Setup Instructions
 
-1. **Deploy to Railway**
-   - Follow the Railway Deployment section above
-   - Your Railway app URL will be: `https://podtoonz-renderer-production.up.railway.app`
+#### 1. Deploy to Railway
 
-2. **Connect in Claude**
-   - Open [Claude Cowork](https://claude.ai/code) or Claude
-   - Go to **Settings → Connectors** (or Settings → Custom Connectors)
-   - Click **"Add custom connector"** or **"Add Remote MCP Server"**
-   - Enter the following:
-     - **Name:** PodToonz Renderer
-     - **URL:** `https://podtoonz-renderer-production.up.railway.app/mcp`
-     - **Type:** MCP Server (or Remote MCP)
-   - No authentication required (authless v1)
-   - Click **"Save"** or **"Connect"**
+Follow the Railway Deployment section above. Your Railway app URL will be:
+```
+https://podtoonz-renderer-production.up.railway.app
+```
 
-3. **Start Using**
-   - Claude now has access to:
-     - `render_podtoonz_video` - Render podcast videos from audio and scenes
-     - `check_renderer_health` - Check renderer status
-   - Try asking Claude: *"Render a video from this audio URL and these 3 scenes"*
+#### 2. Connect Remote MCP Server in Claude
+
+The MCP endpoint uses the official **Streamable HTTP** transport specification.
+
+**Endpoint URL:**
+```
+https://podtoonz-renderer-production.up.railway.app/mcp
+```
+
+**How to Connect:**
+
+**Option A: Claude Code Web App (Recommended)**
+1. Open [claude.ai/code](https://claude.ai/code)
+2. Click **Settings** → **Connections** (or **Integrations**)
+3. Look for **MCP Servers** or **Custom Tools**
+4. Click **Add Server** or **Add MCP Server**
+5. Select **Remote MCP Server** or **URL**
+6. Enter the endpoint URL: `https://podtoonz-renderer-production.up.railway.app/mcp`
+7. Authentication: **None** (authless v1)
+8. Click **Connect** or **Add**
+
+**Option B: Claude.ai Custom Connector**
+1. Go to [claude.ai](https://claude.ai)
+2. Click **Settings** → **Connectors** or **Custom Connectors**
+3. Click **"Add Connector"** or **"Add Custom MCP"**
+4. Enter:
+   - **Name:** PodToonz Renderer
+   - **Server URL:** `https://podtoonz-renderer-production.up.railway.app/mcp`
+   - **Type:** Remote MCP Server
+   - **Auth:** None
+5. Click **Save** or **Connect**
+
+**Option C: Claude Cowork Desktop/CLI**
+Use the `.claude/mcp.json` configuration:
+```json
+{
+  "mcpServers": {
+    "podtoonz-renderer": {
+      "url": "https://podtoonz-renderer-production.up.railway.app/mcp",
+      "type": "remote"
+    }
+  }
+}
+```
+
+#### 3. Available Tools
+
+Once connected, Claude has access to:
+
+**`check_renderer_health`**
+- Check if the PodToonz Renderer is online and healthy
+- No parameters required
+- Returns: `{"status": "ok", "timestamp": "..."}`
+
+**`render_podtoonz_video`**
+- Render a podcast video from audio and scene clips
+- Parameters:
+  - `story_id` (string): Unique identifier for the story
+  - `audio_url` (string): URL to the podcast audio file
+  - `scenes` (array): Array of scene objects, each with:
+    - `url` (string): URL to the scene video clip
+    - `duration` (number): Duration in seconds for this scene
+- Returns: Success/failure status with output file path and size
 
 ### Example Claude Conversation
 
@@ -281,11 +331,28 @@ Your video has been rendered successfully! It's 1080x1920 resolution
 with all 3 scenes (20 seconds total) concatenated and the podcast audio overlaid as the master track.
 ```
 
+### Technical Details
+
+**MCP Version:** 2024-11-05
+
+**Transport Protocol:** Streamable HTTP (RFC-compatible)
+- POST requests for JSON-RPC tool calls
+- GET requests establish SSE streams for notifications
+- Client must accept both `application/json` and `text/event-stream`
+- Stateless mode (no session management)
+
+**Authentication:** None (authless v1)
+- No OAuth required
+- No API keys
+- No bearer tokens
+- Open for local/internal use
+
 ### Monitoring
 
-- View logs: Railway dashboard → Project → Service logs
-- Check status: `/health` endpoint
-- Monitor build/deploy status in Railway dashboard
+- **Health Check:** `GET https://podtoonz-renderer-production.up.railway.app/health`
+- **View Logs:** Railway dashboard → Project → Service logs
+- **CI/CD Status:** Railway dashboard → Deployments
+- **Monitor Performance:** Railway dashboard → Analytics
 
 ## Architecture
 

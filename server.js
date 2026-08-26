@@ -203,12 +203,12 @@ async function concatenateAndRender(scenePaths, audioPath, outputPath) {
 }
 
 app.all('/mcp', async (req, res) => {
-  try {
-    const server = createMcpServer(performRender);
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: undefined
-    });
+  const server = createMcpServer(performRender);
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: undefined
+  });
 
+  try {
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   } catch (error) {
@@ -221,6 +221,12 @@ app.all('/mcp', async (req, res) => {
           message: error.message
         }
       });
+    }
+  } finally {
+    try {
+      await transport.close();
+    } catch (err) {
+      console.warn('Error closing transport:', err.message);
     }
   }
 });
