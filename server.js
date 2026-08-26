@@ -4,10 +4,21 @@ const ffmpeg = require('fluent-ffmpeg');
 const fs = require('fs');
 const path = require('path');
 const { promisify } = require('util');
-const { PodToonzMcpServer } = require('./mcp-server.js');
+const { createMcpServer } = require('./mcp-server.js');
+const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 
 const app = express();
 app.use(express.json());
+
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, DELETE');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200);
+  }
+  next();
+});
 
 const PORT = process.env.PORT || 3000;
 const TEMP_DIR = path.join(__dirname, 'tmp');
@@ -191,26 +202,32 @@ async function concatenateAndRender(scenePaths, audioPath, outputPath) {
   });
 }
 
-const mcpServer = new PodToonzMcpServer(performRender);
-const mcpSdkServer = mcpServer.getServer();
-
-app.post('/mcp', async (req, res) => {
+app.all('/mcp', async (req, res) => {
   try {
-    const request = req.body;
-    const response = await mcpSdkServer.handleRequest(request);
-    res.status(200).json(response);
+    const server = createMcpServer(performRender);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined
+    });
+
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
   } catch (error) {
     console.error('MCP error:', error);
-    res.status(500).json({
-      jsonrpc: '2.0',
-      error: { code: -32603, message: error.message },
-      id: req.body?.id
-    });
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        error: {
+          code: -32603,
+          message: error.message
+        }
+      });
+    }
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`PodToonz Renderer listening on port ${PORT}`);
-  console.log(`MCP endpoint: POST https://podtoonz-renderer-production.up.railway.app/mcp`);
-  console.log(`REST API: GET /health, POST /render (no auth required)`);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`PodToonz Renderer listening on 0.0.0.0:${PORT}`);
+  console.log(`MCP endpoint: https://podtoonz-renderer-production.up.railway.app/mcp`);
+  console.log(`Health check: https://podtoonz-renderer-production.up.railway.app/health`);
+  console.log(`REST API: POST /render (no auth required)`);
 });
