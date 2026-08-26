@@ -222,12 +222,6 @@ app.all('/mcp', async (req, res) => {
         }
       });
     }
-  } finally {
-    try {
-      await transport.close();
-    } catch (err) {
-      console.warn('Error closing transport:', err.message);
-    }
   }
 });
 
