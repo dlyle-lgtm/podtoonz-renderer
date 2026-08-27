@@ -33,10 +33,28 @@ app.use((req, res, next) => {
   next();
 });
 
+// Request logging for diagnostics
+app.use((req, res, next) => {
+  if (req.path === '/mcp') {
+    const logHeaders = {
+      method: req.method,
+      path: req.path,
+      accept: req.get('accept'),
+      contentType: req.get('content-type'),
+      userAgent: req.get('user-agent'),
+      mcpVersion: req.get('mcp-protocol-version'),
+    };
+    console.log(`[MCP] ${req.method} ${req.path}`, JSON.stringify(logHeaders));
+  }
+  next();
+});
+
+// CORS headers
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, MCP-Protocol-Version');
   res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, DELETE');
+  // Explicitly NOT sending WWW-Authenticate or any auth-related headers
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
@@ -233,10 +251,13 @@ app.all('/mcp', async (req, res) => {
 
   try {
     await server.connect(transport);
+    console.log(`[MCP] Connected transport, handling request...`);
     await transport.handleRequest(req, res, req.body);
+    console.log(`[MCP] Request completed, response sent`);
   } catch (error) {
-    console.error('MCP error:', error);
+    console.error('[MCP] Error:', error.message, error.stack);
     if (!res.headersSent) {
+      console.log('[MCP] Sending error response');
       res.status(500).json({
         jsonrpc: '2.0',
         error: {
@@ -246,6 +267,36 @@ app.all('/mcp', async (req, res) => {
       });
     }
   }
+});
+
+// Diagnostic endpoint to verify MCP configuration
+app.get('/mcp-debug', (req, res) => {
+  res.json({
+    status: 'ok',
+    transport: 'streamable-http',
+    protocol: '2024-11-05',
+    auth: 'none',
+    authHeaders: 'none - no WWW-Authenticate sent',
+    tools: [
+      'check_renderer_health',
+      'render_podtoonz_video'
+    ],
+    endpoints: {
+      health: 'GET /health',
+      mcp: 'POST /mcp (JSON-RPC 2.0)',
+      render: 'POST /render (video rendering)'
+    },
+    cors: {
+      allowOrigin: '*',
+      allowMethods: 'GET, POST, OPTIONS, PUT, DELETE',
+      allowHeaders: 'Origin, X-Requested-With, Content-Type, Accept, MCP-Protocol-Version'
+    },
+    diagnostic: {
+      port: PORT,
+      environment: 'production',
+      timestamp: new Date().toISOString()
+    }
+  });
 });
 
 app.listen(PORT, '0.0.0.0', () => {
