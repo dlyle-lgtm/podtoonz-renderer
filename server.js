@@ -9,26 +9,28 @@ const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/ser
 
 const app = express();
 
-// Custom JSON parsing that's lenient for MCP endpoint
+// Use text parser to read all bodies as strings first
+app.use(express.text({ type: '*/*', limit: '50mb' }));
+
+// Convert text bodies to JSON, with lenient error handling for MCP
 app.use((req, res, next) => {
-  // Skip JSON parsing for MCP endpoint - let MCP handler deal with body
-  if (req.path === '/mcp') {
-    let data = '';
-    req.on('data', chunk => {
-      data += chunk.toString();
-    });
-    req.on('end', () => {
-      try {
-        req.body = data ? JSON.parse(data) : {};
-      } catch (e) {
-        // For MCP, invalid JSON is handled by MCP server
+  if (typeof req.body === 'string' && req.body) {
+    try {
+      req.body = JSON.parse(req.body);
+    } catch (e) {
+      // For MCP endpoint, use empty object on parse error
+      if (req.path === '/mcp') {
+        console.log('MCP: JSON parse error, using empty body');
         req.body = {};
+      } else {
+        // For other endpoints, keep as error
+        return res.status(400).json({ error: 'Invalid JSON' });
       }
-      next();
-    });
+    }
   } else {
-    express.json()(req, res, next);
+    req.body = req.body || {};
   }
+  next();
 });
 
 app.use((req, res, next) => {
