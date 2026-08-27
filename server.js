@@ -9,6 +9,15 @@ const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/ser
 
 const app = express();
 
+// Log SDK version at startup
+try {
+  const sdkPkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules/@modelcontextprotocol/sdk/package.json'), 'utf-8'));
+  console.log(`[STARTUP] @modelcontextprotocol/sdk version: ${sdkPkg.version}`);
+} catch (e) {
+  console.log(`[STARTUP] Could not read SDK version: ${e.message}`);
+}
+console.log(`[STARTUP] Node.js version: ${process.version}`);
+
 // Standard JSON body parser with reasonable limit
 app.use(express.json({
   type: ['application/json', 'application/*+json'],
@@ -38,7 +47,7 @@ app.use((req, res, next) => {
     console.log(`  Path: ${req.path}`);
     console.log(`  Content-Type: ${req.get('content-type') || 'not set'}`);
     console.log(`  Accept: ${req.get('accept') || 'not set'}`);
-    console.log(`  MCP-Protocol-Version: ${req.get('mcp-protocol-version') || 'not set'}`);
+    console.log(`  MCP-Protocol-Version (header): ${req.get('mcp-protocol-version') || 'not set'}`);
     console.log(`  User-Agent: ${req.get('user-agent') || 'not set'}`);
     console.log(`  Content-Length: ${req.get('content-length') || 'not set'}`);
 
@@ -48,9 +57,49 @@ app.use((req, res, next) => {
       const mcpMethod = req.body?.method || 'unknown';
       console.log(`  Body type: ${bodyType}`);
       console.log(`  MCP method: ${mcpMethod}`);
+
+      // Log initialize-specific details
+      if (mcpMethod === 'initialize' && req.body.params) {
+        console.log(`  [initialize] jsonrpc: ${req.body.jsonrpc}`);
+        console.log(`  [initialize] id: ${req.body.id}`);
+        console.log(`  [initialize] protocolVersion (body): ${req.body.params.protocolVersion}`);
+        console.log(`  [initialize] clientInfo.name: ${req.body.params.clientInfo?.name || 'not set'}`);
+        console.log(`  [initialize] clientInfo.version: ${req.body.params.clientInfo?.version || 'not set'}`);
+        console.log(`  [initialize] capabilities keys: ${Object.keys(req.body.params.capabilities || {}).join(', ') || '(none)'}`);
+      }
     } else {
       console.log(`  Body type: undefined`);
     }
+
+    // Intercept response to capture body and status
+    const originalJson = res.json.bind(res);
+    const originalSend = res.send.bind(res);
+    let responseBody = '';
+    let responseCaptured = false;
+
+    res.json = function(data) {
+      if (!responseCaptured) {
+        responseBody = JSON.stringify(data);
+        responseCaptured = true;
+        console.log(`[${timestamp}] [${requestId}] RESPONSE STATUS: ${this.statusCode}`);
+        console.log(`[${timestamp}] [${requestId}] RESPONSE Content-Type: ${this.get('content-type') || 'not set'}`);
+        console.log(`[${timestamp}] [${requestId}] RESPONSE BODY (first 2KB):`);
+        console.log(responseBody.substring(0, 2048));
+      }
+      return originalJson.call(this, data);
+    };
+
+    res.send = function(data) {
+      if (!responseCaptured) {
+        responseBody = typeof data === 'string' ? data : JSON.stringify(data);
+        responseCaptured = true;
+        console.log(`[${timestamp}] [${requestId}] RESPONSE STATUS: ${this.statusCode}`);
+        console.log(`[${timestamp}] [${requestId}] RESPONSE Content-Type: ${this.get('content-type') || 'not set'}`);
+        console.log(`[${timestamp}] [${requestId}] RESPONSE BODY (first 2KB):`);
+        console.log(responseBody.substring(0, 2048));
+      }
+      return originalSend.call(this, data);
+    };
 
     // Attach diagnostic info to request for use in handler
     req.mcpDiagnostics = { timestamp, requestId };
