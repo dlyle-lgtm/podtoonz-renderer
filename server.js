@@ -33,7 +33,7 @@ app.use((req, res, next) => {
   next();
 });
 
-// Request logging for diagnostics
+// Request logging and Accept header normalization for MCP
 app.use((req, res, next) => {
   if (req.path === '/mcp') {
     const logHeaders = {
@@ -45,6 +45,15 @@ app.use((req, res, next) => {
       mcpVersion: req.get('mcp-protocol-version'),
     };
     console.log(`[MCP] ${req.method} ${req.path}`, JSON.stringify(logHeaders));
+
+    // Normalize Accept header for Streamable HTTP compatibility
+    // The transport requires clients to accept both application/json and text/event-stream
+    const currentAccept = req.get('accept');
+    if (!currentAccept || (!currentAccept.includes('text/event-stream'))) {
+      // Inject proper Accept header if missing or incomplete
+      req.headers.accept = 'application/json, text/event-stream';
+      console.log(`[MCP] Normalized Accept header to: ${req.headers.accept}`);
+    }
   }
   next();
 });
