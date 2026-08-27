@@ -10,7 +10,10 @@ const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/ser
 const app = express();
 
 // Standard JSON body parser with reasonable limit
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({
+  type: ['application/json', 'application/*+json'],
+  limit: '50mb'
+}));
 
 // CORS headers
 app.use((req, res, next) => {
@@ -19,6 +22,38 @@ app.use((req, res, next) => {
   res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, DELETE');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
+  }
+  next();
+});
+
+// Diagnostic middleware for MCP requests
+app.use((req, res, next) => {
+  if (req.path === '/mcp') {
+    const timestamp = new Date().toISOString();
+    const requestId = Math.random().toString(36).substr(2, 9);
+
+    // Log incoming request
+    console.log(`[${timestamp}] [${requestId}] MCP REQUEST START`);
+    console.log(`  Method: ${req.method}`);
+    console.log(`  Path: ${req.path}`);
+    console.log(`  Content-Type: ${req.get('content-type') || 'not set'}`);
+    console.log(`  Accept: ${req.get('accept') || 'not set'}`);
+    console.log(`  MCP-Protocol-Version: ${req.get('mcp-protocol-version') || 'not set'}`);
+    console.log(`  User-Agent: ${req.get('user-agent') || 'not set'}`);
+    console.log(`  Content-Length: ${req.get('content-length') || 'not set'}`);
+
+    // Log body type and MCP method
+    if (req.body) {
+      const bodyType = typeof req.body === 'string' ? 'string' : 'object';
+      const mcpMethod = req.body?.method || 'unknown';
+      console.log(`  Body type: ${bodyType}`);
+      console.log(`  MCP method: ${mcpMethod}`);
+    } else {
+      console.log(`  Body type: undefined`);
+    }
+
+    // Attach diagnostic info to request for use in handler
+    req.mcpDiagnostics = { timestamp, requestId };
   }
   next();
 });
@@ -207,20 +242,14 @@ async function concatenateAndRender(scenePaths, audioPath, outputPath) {
 
 // MCP Handler - POST only (stateless pattern)
 app.post('/mcp', async (req, res) => {
-  const requestId = req.get('x-request-id') || Math.random().toString(36).substr(2, 9);
-
-  // Log incoming request details
-  const incomingHeaders = {
-    method: req.method,
-    accept: req.get('accept'),
-    contentType: req.get('content-type'),
-    mcpProtocolVersion: req.get('mcp-protocol-version'),
-    userAgent: req.get('user-agent'),
+  const { timestamp, requestId } = req.mcpDiagnostics || {
+    timestamp: new Date().toISOString(),
+    requestId: Math.random().toString(36).substr(2, 9)
   };
 
-  // Detect MCP method from body
   const mcpMethod = req.body?.method || 'unknown';
-  console.log(`[MCP] [${requestId}] POST /mcp START - method: ${mcpMethod}`, JSON.stringify(incomingHeaders));
+
+  console.log(`[${timestamp}] [${requestId}] TRANSPORT: Creating new StreamableHTTPServerTransport...`);
 
   const server = createMcpServer(performRender);
   const transport = new StreamableHTTPServerTransport({
@@ -229,25 +258,34 @@ app.post('/mcp', async (req, res) => {
 
   // Cleanup on response close
   res.on('close', () => {
-    console.log(`[MCP] [${requestId}] Response closed`);
-    transport.close().catch(err => console.error(`[MCP] [${requestId}] Transport close error:`, err.message));
-    server.close().catch(err => console.error(`[MCP] [${requestId}] Server close error:`, err.message));
+    console.log(`[${timestamp}] [${requestId}] RESPONSE: Closed by client/server`);
+    transport.close().catch(err => {
+      console.error(`[${timestamp}] [${requestId}] TRANSPORT: Close error - ${err.name}: ${err.message}`);
+    });
+    server.close().catch(err => {
+      console.error(`[${timestamp}] [${requestId}] SERVER: Close error - ${err.name}: ${err.message}`);
+    });
   });
 
   try {
-    console.log(`[MCP] [${requestId}] Connecting transport...`);
+    console.log(`[${timestamp}] [${requestId}] TRANSPORT: Connecting server to transport...`);
     await server.connect(transport);
+    console.log(`[${timestamp}] [${requestId}] TRANSPORT: Connected successfully`);
 
-    console.log(`[MCP] [${requestId}] Handling request with body:`, req.body ? `${mcpMethod} message` : 'empty');
+    console.log(`[${timestamp}] [${requestId}] TRANSPORT: Calling handleRequest with body type=${typeof req.body}, method=${mcpMethod}`);
     await transport.handleRequest(req, res, req.body);
 
-    console.log(`[MCP] [${requestId}] POST /mcp completed with status ${res.statusCode}`);
+    console.log(`[${timestamp}] [${requestId}] RESPONSE: handleRequest completed, status=${res.statusCode}`);
   } catch (error) {
-    console.error(`[MCP] [${requestId}] Error:`, error.message);
-    console.error(`[MCP] [${requestId}] Stack:`, error.stack);
+    console.error(`[${timestamp}] [${requestId}] ERROR: Exception during MCP processing`);
+    console.error(`[${timestamp}] [${requestId}] ERROR: Name: ${error.name || 'unknown'}`);
+    console.error(`[${timestamp}] [${requestId}] ERROR: Message: ${error.message}`);
+    console.error(`[${timestamp}] [${requestId}] ERROR: Code: ${error.code || 'none'}`);
+    console.error(`[${timestamp}] [${requestId}] ERROR: Stack:`);
+    console.error(error.stack);
 
     if (!res.headersSent) {
-      console.log(`[MCP] [${requestId}] Sending 500 error response`);
+      console.log(`[${timestamp}] [${requestId}] RESPONSE: Headers not sent, sending 500 error`);
       res.status(500).json({
         jsonrpc: '2.0',
         error: {
@@ -256,7 +294,7 @@ app.post('/mcp', async (req, res) => {
         }
       });
     } else {
-      console.log(`[MCP] [${requestId}] Headers already sent, cannot send error response`);
+      console.log(`[${timestamp}] [${requestId}] RESPONSE: Headers already sent, cannot send error response`);
     }
   }
 });
