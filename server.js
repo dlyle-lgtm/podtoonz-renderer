@@ -8,7 +8,28 @@ const { createMcpServer } = require('./mcp-server.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 
 const app = express();
-app.use(express.json());
+
+// Custom JSON parsing that's lenient for MCP endpoint
+app.use((req, res, next) => {
+  // Skip JSON parsing for MCP endpoint - let MCP handler deal with body
+  if (req.path === '/mcp') {
+    let data = '';
+    req.on('data', chunk => {
+      data += chunk.toString();
+    });
+    req.on('end', () => {
+      try {
+        req.body = data ? JSON.parse(data) : {};
+      } catch (e) {
+        // For MCP, invalid JSON is handled by MCP server
+        req.body = {};
+      }
+      next();
+    });
+  } else {
+    express.json()(req, res, next);
+  }
+});
 
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
