@@ -4,108 +4,22 @@ const ffmpeg = require('fluent-ffmpeg');
 const fs = require('fs');
 const path = require('path');
 const { promisify } = require('util');
-const { createMcpServer } = require('./mcp-server.js');
-const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const { z } = require('zod');
+const { McpServer } = require('@modelcontextprotocol/server');
+const { NodeStreamableHTTPServerTransport } = require('@modelcontextprotocol/node');
 
-const app = express();
-
-// Log SDK version at startup
+// Log package versions at startup
+console.log(`[STARTUP] Using official MCP v2 implementation`);
 try {
-  const sdkPkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules/@modelcontextprotocol/sdk/package.json'), 'utf-8'));
-  console.log(`[STARTUP] @modelcontextprotocol/sdk version: ${sdkPkg.version}`);
+  const serverPkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules/@modelcontextprotocol/server/package.json'), 'utf-8'));
+  const expressPkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules/@modelcontextprotocol/express/package.json'), 'utf-8'));
+  console.log(`[STARTUP] @modelcontextprotocol/server: ${serverPkg.version}`);
+  console.log(`[STARTUP] @modelcontextprotocol/express: ${expressPkg.version}`);
 } catch (e) {
-  console.log(`[STARTUP] Could not read SDK version: ${e.message}`);
+  console.log(`[STARTUP] Could not read package versions: ${e.message}`);
 }
 console.log(`[STARTUP] Node.js version: ${process.version}`);
-
-// Standard JSON body parser with reasonable limit
-app.use(express.json({
-  type: ['application/json', 'application/*+json'],
-  limit: '50mb'
-}));
-
-// CORS headers
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, MCP-Protocol-Version');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, DELETE');
-  if (req.method === 'OPTIONS') {
-    return res.sendStatus(200);
-  }
-  next();
-});
-
-// Diagnostic middleware for MCP requests
-app.use((req, res, next) => {
-  if (req.path === '/mcp') {
-    const timestamp = new Date().toISOString();
-    const requestId = Math.random().toString(36).substr(2, 9);
-
-    // Log incoming request
-    console.log(`[${timestamp}] [${requestId}] MCP REQUEST START`);
-    console.log(`  Method: ${req.method}`);
-    console.log(`  Path: ${req.path}`);
-    console.log(`  Content-Type: ${req.get('content-type') || 'not set'}`);
-    console.log(`  Accept: ${req.get('accept') || 'not set'}`);
-    console.log(`  MCP-Protocol-Version (header): ${req.get('mcp-protocol-version') || 'not set'}`);
-    console.log(`  User-Agent: ${req.get('user-agent') || 'not set'}`);
-    console.log(`  Content-Length: ${req.get('content-length') || 'not set'}`);
-
-    // Log body type and MCP method
-    if (req.body) {
-      const bodyType = typeof req.body === 'string' ? 'string' : 'object';
-      const mcpMethod = req.body?.method || 'unknown';
-      console.log(`  Body type: ${bodyType}`);
-      console.log(`  MCP method: ${mcpMethod}`);
-
-      // Log initialize-specific details
-      if (mcpMethod === 'initialize' && req.body.params) {
-        console.log(`  [initialize] jsonrpc: ${req.body.jsonrpc}`);
-        console.log(`  [initialize] id: ${req.body.id}`);
-        console.log(`  [initialize] protocolVersion (body): ${req.body.params.protocolVersion}`);
-        console.log(`  [initialize] clientInfo.name: ${req.body.params.clientInfo?.name || 'not set'}`);
-        console.log(`  [initialize] clientInfo.version: ${req.body.params.clientInfo?.version || 'not set'}`);
-        console.log(`  [initialize] capabilities keys: ${Object.keys(req.body.params.capabilities || {}).join(', ') || '(none)'}`);
-      }
-    } else {
-      console.log(`  Body type: undefined`);
-    }
-
-    // Intercept response to capture body and status
-    const originalJson = res.json.bind(res);
-    const originalSend = res.send.bind(res);
-    let responseBody = '';
-    let responseCaptured = false;
-
-    res.json = function(data) {
-      if (!responseCaptured) {
-        responseBody = JSON.stringify(data);
-        responseCaptured = true;
-        console.log(`[${timestamp}] [${requestId}] RESPONSE STATUS: ${this.statusCode}`);
-        console.log(`[${timestamp}] [${requestId}] RESPONSE Content-Type: ${this.get('content-type') || 'not set'}`);
-        console.log(`[${timestamp}] [${requestId}] RESPONSE BODY (first 2KB):`);
-        console.log(responseBody.substring(0, 2048));
-      }
-      return originalJson.call(this, data);
-    };
-
-    res.send = function(data) {
-      if (!responseCaptured) {
-        responseBody = typeof data === 'string' ? data : JSON.stringify(data);
-        responseCaptured = true;
-        console.log(`[${timestamp}] [${requestId}] RESPONSE STATUS: ${this.statusCode}`);
-        console.log(`[${timestamp}] [${requestId}] RESPONSE Content-Type: ${this.get('content-type') || 'not set'}`);
-        console.log(`[${timestamp}] [${requestId}] RESPONSE BODY (first 2KB):`);
-        console.log(responseBody.substring(0, 2048));
-      }
-      return originalSend.call(this, data);
-    };
-
-    // Attach diagnostic info to request for use in handler
-    req.mcpDiagnostics = { timestamp, requestId };
-  }
-  next();
-});
+console.log(`[STARTUP] Supports MCP protocol: 2026-07-28`);
 
 const PORT = process.env.PORT || 3000;
 const TEMP_DIR = path.join(__dirname, 'tmp');
@@ -117,10 +31,7 @@ if (!fs.existsSync(TEMP_DIR)) {
 const unlink = promisify(fs.unlink);
 const writeFile = promisify(fs.writeFile);
 
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok' });
-});
-
+// Video rendering function (unchanged)
 async function performRender(renderParams) {
   const { story_id, audio_url, scenes } = renderParams;
 
@@ -182,23 +93,6 @@ async function performRender(renderParams) {
     }
   }
 }
-
-app.post('/render', async (req, res) => {
-  const { story_id, audio_url, scenes } = req.body;
-
-  try {
-    const result = await performRender({ story_id, audio_url, scenes });
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Content-Disposition', `attachment; filename="podtoonz_${story_id}.mp4"`);
-    res.send(result.fileContent);
-  } catch (error) {
-    console.error('Render error:', error);
-    res.status(500).json({
-      error: 'Render failed',
-      message: error.message
-    });
-  }
-});
 
 async function downloadFile(url, filename) {
   const filepath = path.join(TEMP_DIR, filename);
@@ -289,115 +183,177 @@ async function concatenateAndRender(scenePaths, audioPath, outputPath) {
   });
 }
 
-// MCP Handler - POST only (stateless pattern)
-app.post('/mcp', async (req, res) => {
-  const { timestamp, requestId } = req.mcpDiagnostics || {
-    timestamp: new Date().toISOString(),
-    requestId: Math.random().toString(36).substr(2, 9)
-  };
-
-  const mcpMethod = req.body?.method || 'unknown';
-
-  console.log(`[${timestamp}] [${requestId}] TRANSPORT: Creating new StreamableHTTPServerTransport...`);
-
-  const server = createMcpServer(performRender);
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: undefined
+// Create MCP Server with v2 API
+function createMcpServer() {
+  const server = new McpServer({
+    name: 'podtoonz-renderer',
+    version: '1.0.0'
   });
 
-  // Cleanup on response close
-  res.on('close', () => {
-    console.log(`[${timestamp}] [${requestId}] RESPONSE: Closed by client/server`);
-    transport.close().catch(err => {
-      console.error(`[${timestamp}] [${requestId}] TRANSPORT: Close error - ${err.name}: ${err.message}`);
-    });
-    server.close().catch(err => {
-      console.error(`[${timestamp}] [${requestId}] SERVER: Close error - ${err.name}: ${err.message}`);
-    });
+  // Define schemas using Zod for v2 API
+  const healthSchema = z.object({});
+
+  const renderSchema = z.object({
+    story_id: z.string().describe('Unique identifier for the story'),
+    audio_url: z.string().url().describe('URL to the podcast audio file'),
+    scenes: z.array(
+      z.object({
+        url: z.string().url().describe('URL to the scene video clip'),
+        duration: z.number().positive().describe('Duration in seconds for this scene')
+      })
+    ).min(1).describe('Array of scene objects with url and duration')
   });
+
+  // Register tools with v2 API using Zod schemas and callbacks
+  server.registerTool('check_renderer_health', {
+    description: 'Check the health status of the renderer',
+    inputSchema: healthSchema
+  }, async () => {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            status: 'ok',
+            timestamp: new Date().toISOString()
+          }, null, 2)
+        }
+      ]
+    };
+  });
+
+  server.registerTool('render_podtoonz_video', {
+    description: 'Render a podcast video from audio and scene clips',
+    inputSchema: renderSchema
+  }, async (args) => {
+    try {
+      const result = await performRender(args);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              success: true,
+              story_id: args.story_id,
+              message: 'Video rendered successfully',
+              output_file: result.outputFile,
+              size_bytes: result.sizeBytes
+            }, null, 2)
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              success: false,
+              error: error.message
+            }, null, 2)
+          }
+        ],
+        isError: true
+      };
+    }
+  });
+
+  return server;
+}
+
+// Create Express app with both REST and MCP endpoints
+const restApp = express();
+
+// Standard JSON body parser
+restApp.use(express.json({
+  type: ['application/json', 'application/*+json'],
+  limit: '50mb'
+}));
+
+// CORS headers
+restApp.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, MCP-Protocol-Version');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, DELETE');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200);
+  }
+  next();
+});
+
+// Health check endpoint (unchanged)
+restApp.get('/health', (req, res) => {
+  res.json({ status: 'ok' });
+});
+
+// REST API POST /render (unchanged)
+restApp.post('/render', async (req, res) => {
+  const { story_id, audio_url, scenes } = req.body;
 
   try {
-    console.log(`[${timestamp}] [${requestId}] TRANSPORT: Connecting server to transport...`);
-    await server.connect(transport);
-    console.log(`[${timestamp}] [${requestId}] TRANSPORT: Connected successfully`);
-
-    console.log(`[${timestamp}] [${requestId}] TRANSPORT: Calling handleRequest with body type=${typeof req.body}, method=${mcpMethod}`);
-    await transport.handleRequest(req, res, req.body);
-
-    console.log(`[${timestamp}] [${requestId}] RESPONSE: handleRequest completed, status=${res.statusCode}`);
+    const result = await performRender({ story_id, audio_url, scenes });
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Disposition', `attachment; filename="podtoonz_${story_id}.mp4"`);
+    res.send(result.fileContent);
   } catch (error) {
-    console.error(`[${timestamp}] [${requestId}] ERROR: Exception during MCP processing`);
-    console.error(`[${timestamp}] [${requestId}] ERROR: Name: ${error.name || 'unknown'}`);
-    console.error(`[${timestamp}] [${requestId}] ERROR: Message: ${error.message}`);
-    console.error(`[${timestamp}] [${requestId}] ERROR: Code: ${error.code || 'none'}`);
-    console.error(`[${timestamp}] [${requestId}] ERROR: Stack:`);
-    console.error(error.stack);
-
-    if (!res.headersSent) {
-      console.log(`[${timestamp}] [${requestId}] RESPONSE: Headers not sent, sending 500 error`);
-      res.status(500).json({
-        jsonrpc: '2.0',
-        error: {
-          code: -32603,
-          message: error.message
-        }
-      });
-    } else {
-      console.log(`[${timestamp}] [${requestId}] RESPONSE: Headers already sent, cannot send error response`);
-    }
+    console.error('Render error:', error);
+    res.status(500).json({
+      error: 'Render failed',
+      message: error.message
+    });
   }
 });
 
-// MCP Handler - GET returns 405 (no long-lived SSE stream)
-app.get('/mcp', (req, res) => {
-  console.log(`[MCP] GET /mcp - returning 405 Method Not Allowed (stateless mode)`);
-  res.status(405).set('Allow', 'POST').json({
-    error: 'Method Not Allowed',
-    message: 'Use POST for MCP requests (stateless Streamable HTTP)'
-  });
-});
-
-// MCP Handler - DELETE returns 405
-app.delete('/mcp', (req, res) => {
-  console.log(`[MCP] DELETE /mcp - returning 405 Method Not Allowed`);
-  res.status(405).set('Allow', 'POST').json({
-    error: 'Method Not Allowed'
-  });
-});
-
-// Diagnostic endpoint to verify MCP configuration
-app.get('/mcp-debug', (req, res) => {
+// Diagnostic endpoint
+restApp.get('/mcp-debug', (req, res) => {
   res.json({
     status: 'ok',
-    transport: 'streamable-http',
-    protocol: '2024-11-05',
-    auth: 'none',
-    authHeaders: 'none - no WWW-Authenticate sent',
+    protocol: '2026-07-28',
+    implementation: 'Official MCP v2 (@modelcontextprotocol/server)',
     tools: [
       'check_renderer_health',
       'render_podtoonz_video'
     ],
     endpoints: {
       health: 'GET /health',
-      mcp: 'POST /mcp (JSON-RPC 2.0)',
-      render: 'POST /render (video rendering)'
+      mcp: 'POST /mcp (MCP JSON-RPC)',
+      render: 'POST /render (REST API)'
     },
     cors: {
       allowOrigin: '*',
-      allowMethods: 'GET, POST, OPTIONS, PUT, DELETE',
-      allowHeaders: 'Origin, X-Requested-With, Content-Type, Accept, MCP-Protocol-Version'
-    },
-    diagnostic: {
-      port: PORT,
-      environment: 'production',
-      timestamp: new Date().toISOString()
+      allowMethods: 'GET, POST, OPTIONS, PUT, DELETE'
     }
   });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`PodToonz Renderer listening on 0.0.0.0:${PORT}`);
-  console.log(`MCP endpoint: https://podtoonz-renderer-production.up.railway.app/mcp`);
-  console.log(`Health check: https://podtoonz-renderer-production.up.railway.app/health`);
-  console.log(`REST API: POST /render (no auth required)`);
+// Create MCP server and configure Express endpoint
+const mcpServer = createMcpServer();
+
+console.log(`[STARTUP] Creating MCP Express integration...`);
+try {
+  // Register MCP endpoint handler on the REST app
+  restApp.post('/mcp', async (req, res) => {
+    try {
+      const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      await mcpServer.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (error) {
+      console.error('[MCP] Error handling MCP request:', error);
+      res.status(500).json({ error: 'MCP request failed', message: error.message });
+    }
+  });
+
+  console.log(`[STARTUP] MCP endpoint registered at /mcp`);
+} catch (error) {
+  console.error(`[STARTUP] Failed to create MCP integration:`, error.message);
+  console.error(error.stack);
+  process.exit(1);
+}
+
+// Start server
+restApp.listen(PORT, '0.0.0.0', () => {
+  console.log(`\n🚀 PodToonz Renderer listening on 0.0.0.0:${PORT}`);
+  console.log(`📡 MCP endpoint: https://podtoonz-renderer-production.up.railway.app/mcp`);
+  console.log(`💚 Health check: https://podtoonz-renderer-production.up.railway.app/health`);
+  console.log(`🎬 REST API: POST /render (no auth required)\n`);
 });
