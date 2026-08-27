@@ -9,61 +9,14 @@ const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/ser
 
 const app = express();
 
-// Use text parser to read all bodies as strings first
-app.use(express.text({ type: '*/*', limit: '50mb' }));
-
-// Convert text bodies to JSON, with lenient error handling for MCP
-app.use((req, res, next) => {
-  if (typeof req.body === 'string' && req.body) {
-    try {
-      req.body = JSON.parse(req.body);
-    } catch (e) {
-      // For MCP endpoint, use empty object on parse error
-      if (req.path === '/mcp') {
-        console.log('MCP: JSON parse error, using empty body');
-        req.body = {};
-      } else {
-        // For other endpoints, keep as error
-        return res.status(400).json({ error: 'Invalid JSON' });
-      }
-    }
-  } else {
-    req.body = req.body || {};
-  }
-  next();
-});
-
-// Request logging and Accept header normalization for MCP
-app.use((req, res, next) => {
-  if (req.path === '/mcp') {
-    const logHeaders = {
-      method: req.method,
-      path: req.path,
-      accept: req.get('accept'),
-      contentType: req.get('content-type'),
-      userAgent: req.get('user-agent'),
-      mcpVersion: req.get('mcp-protocol-version'),
-    };
-    console.log(`[MCP] ${req.method} ${req.path}`, JSON.stringify(logHeaders));
-
-    // Normalize Accept header for Streamable HTTP compatibility
-    // The transport requires clients to accept both application/json and text/event-stream
-    const currentAccept = req.get('accept');
-    if (!currentAccept || (!currentAccept.includes('text/event-stream'))) {
-      // Inject proper Accept header if missing or incomplete
-      req.headers.accept = 'application/json, text/event-stream';
-      console.log(`[MCP] Normalized Accept header to: ${req.headers.accept}`);
-    }
-  }
-  next();
-});
+// Standard JSON body parser with reasonable limit
+app.use(express.json({ limit: '50mb' }));
 
 // CORS headers
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, MCP-Protocol-Version');
   res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, DELETE');
-  // Explicitly NOT sending WWW-Authenticate or any auth-related headers
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
@@ -252,21 +205,49 @@ async function concatenateAndRender(scenePaths, audioPath, outputPath) {
   });
 }
 
-app.all('/mcp', async (req, res) => {
+// MCP Handler - POST only (stateless pattern)
+app.post('/mcp', async (req, res) => {
+  const requestId = req.get('x-request-id') || Math.random().toString(36).substr(2, 9);
+
+  // Log incoming request details
+  const incomingHeaders = {
+    method: req.method,
+    accept: req.get('accept'),
+    contentType: req.get('content-type'),
+    mcpProtocolVersion: req.get('mcp-protocol-version'),
+    userAgent: req.get('user-agent'),
+  };
+
+  // Detect MCP method from body
+  const mcpMethod = req.body?.method || 'unknown';
+  console.log(`[MCP] [${requestId}] POST /mcp START - method: ${mcpMethod}`, JSON.stringify(incomingHeaders));
+
   const server = createMcpServer(performRender);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined
   });
 
+  // Cleanup on response close
+  res.on('close', () => {
+    console.log(`[MCP] [${requestId}] Response closed`);
+    transport.close().catch(err => console.error(`[MCP] [${requestId}] Transport close error:`, err.message));
+    server.close().catch(err => console.error(`[MCP] [${requestId}] Server close error:`, err.message));
+  });
+
   try {
+    console.log(`[MCP] [${requestId}] Connecting transport...`);
     await server.connect(transport);
-    console.log(`[MCP] Connected transport, handling request...`);
+
+    console.log(`[MCP] [${requestId}] Handling request with body:`, req.body ? `${mcpMethod} message` : 'empty');
     await transport.handleRequest(req, res, req.body);
-    console.log(`[MCP] Request completed, response sent`);
+
+    console.log(`[MCP] [${requestId}] POST /mcp completed with status ${res.statusCode}`);
   } catch (error) {
-    console.error('[MCP] Error:', error.message, error.stack);
+    console.error(`[MCP] [${requestId}] Error:`, error.message);
+    console.error(`[MCP] [${requestId}] Stack:`, error.stack);
+
     if (!res.headersSent) {
-      console.log('[MCP] Sending error response');
+      console.log(`[MCP] [${requestId}] Sending 500 error response`);
       res.status(500).json({
         jsonrpc: '2.0',
         error: {
@@ -274,8 +255,27 @@ app.all('/mcp', async (req, res) => {
           message: error.message
         }
       });
+    } else {
+      console.log(`[MCP] [${requestId}] Headers already sent, cannot send error response`);
     }
   }
+});
+
+// MCP Handler - GET returns 405 (no long-lived SSE stream)
+app.get('/mcp', (req, res) => {
+  console.log(`[MCP] GET /mcp - returning 405 Method Not Allowed (stateless mode)`);
+  res.status(405).set('Allow', 'POST').json({
+    error: 'Method Not Allowed',
+    message: 'Use POST for MCP requests (stateless Streamable HTTP)'
+  });
+});
+
+// MCP Handler - DELETE returns 405
+app.delete('/mcp', (req, res) => {
+  console.log(`[MCP] DELETE /mcp - returning 405 Method Not Allowed`);
+  res.status(405).set('Allow', 'POST').json({
+    error: 'Method Not Allowed'
+  });
 });
 
 // Diagnostic endpoint to verify MCP configuration
