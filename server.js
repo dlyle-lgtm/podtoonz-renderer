@@ -5,21 +5,22 @@ const fs = require('fs');
 const path = require('path');
 const { promisify } = require('util');
 const { z } = require('zod');
-const { McpServer } = require('@modelcontextprotocol/server');
-const { NodeStreamableHTTPServerTransport } = require('@modelcontextprotocol/node');
+const { McpServer, createMcpHandler, legacyStatelessFallback } = require('@modelcontextprotocol/server');
+const { toNodeHandler } = require('@modelcontextprotocol/node');
 
 // Log package versions at startup
 console.log(`[STARTUP] Using official MCP v2 implementation`);
 try {
   const serverPkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules/@modelcontextprotocol/server/package.json'), 'utf-8'));
-  const expressPkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules/@modelcontextprotocol/express/package.json'), 'utf-8'));
+  const nodePkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules/@modelcontextprotocol/node/package.json'), 'utf-8'));
   console.log(`[STARTUP] @modelcontextprotocol/server: ${serverPkg.version}`);
-  console.log(`[STARTUP] @modelcontextprotocol/express: ${expressPkg.version}`);
+  console.log(`[STARTUP] @modelcontextprotocol/node: ${nodePkg.version}`);
 } catch (e) {
   console.log(`[STARTUP] Could not read package versions: ${e.message}`);
 }
 console.log(`[STARTUP] Node.js version: ${process.version}`);
-console.log(`[STARTUP] Supports MCP protocol: 2026-07-28`);
+console.log(`[STARTUP] Modern MCP protocol support: 2026-07-28`);
+console.log(`[STARTUP] Legacy protocol fallback: stateless (2025-11-25 and earlier)`);
 
 const PORT = process.env.PORT || 3000;
 const TEMP_DIR = path.join(__dirname, 'tmp');
@@ -326,24 +327,35 @@ restApp.get('/mcp-debug', (req, res) => {
   });
 });
 
-// Create MCP server and configure Express endpoint
-const mcpServer = createMcpServer();
+// Create factory function for MCP servers (stateless pattern)
+const mcpServerFactory = () => {
+  return createMcpServer();
+};
 
-console.log(`[STARTUP] Creating MCP Express integration...`);
+console.log(`[STARTUP] Creating modern MCP handler...`);
 try {
-  // Register MCP endpoint handler on the REST app
+  // Create modern MCP handler with explicit 2026-07-28 support and legacy fallback
+  const mcpHandler = createMcpHandler(mcpServerFactory, {
+    legacy: 'stateless',        // Enable legacy 2025-era stateless serving
+    responseMode: 'auto'        // Auto-upgrade to SSE when needed for streaming
+  });
+
+  // Convert MCP handler to Node.js Express-compatible handler
+  const nodeHandler = toNodeHandler(mcpHandler);
+
+  // Register MCP endpoint on the REST app
   restApp.post('/mcp', async (req, res) => {
     try {
-      const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-      await mcpServer.connect(transport);
-      await transport.handleRequest(req, res, req.body);
+      await nodeHandler(req, res, req.body);
     } catch (error) {
-      console.error('[MCP] Error handling MCP request:', error);
-      res.status(500).json({ error: 'MCP request failed', message: error.message });
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'MCP request failed', message: error?.message });
+      }
     }
   });
 
   console.log(`[STARTUP] MCP endpoint registered at /mcp`);
+  console.log(`[STARTUP] Modern protocol (2026-07-28) enabled with server/discover support`);
 } catch (error) {
   console.error(`[STARTUP] Failed to create MCP integration:`, error.message);
   console.error(error.stack);
